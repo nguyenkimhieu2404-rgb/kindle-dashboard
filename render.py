@@ -208,6 +208,29 @@ def parse_payload(data: dict, today: date) -> tuple[list[Event], list[Task]]:
     return events, tasks
 
 
+def fetch_elevenlabs() -> dict | None:
+    """% credit ElevenLabs đã dùng trong kỳ. Cần secret ELEVENLABS_API_KEY (key chỉ cần quyền User: Read)."""
+    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if not key:
+        return None
+    import requests
+    try:
+        r = requests.get("https://api.elevenlabs.io/v1/user/subscription", headers={"xi-api-key": key}, timeout=30)
+        r.raise_for_status()
+        j = r.json()
+        used, limit = j.get("character_count"), j.get("character_limit")
+        if not limit:
+            return None
+        reset = j.get("next_character_count_reset_unix")
+        res = {"utilization": used * 100 / limit, "used": used, "limit": limit,
+               "resets_at": datetime.fromtimestamp(reset, TZ).isoformat() if reset else None}
+        print(f"ElevenLabs: {res['utilization']:.1f}% ({used:,}/{limit:,} credit)")
+        return res
+    except Exception as e:  # không để lỗi ElevenLabs làm hỏng cả dashboard
+        print("ElevenLabs lỗi:", e)
+        return None
+
+
 def fetch_appscript(url: str, today: date) -> tuple[list[Event], list[Task]]:
     import requests
 
@@ -225,6 +248,7 @@ def fetch_appscript(url: str, today: date) -> tuple[list[Event], list[Task]]:
 
 
 # ---------------------------------------------------------------- mức dùng Claude
+ELEVEN_USAGE: dict | None = None   # {"utilization": %, "resets_at": iso} credit ElevenLabs trong kỳ
 CLAUDE_USAGE: dict | None = None   # {"five_hour": {"utilization", "resets_at"}, "seven_day": {...}, "fetched_at"}
 THU_NGAN = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
 
@@ -333,13 +357,15 @@ def draw_claude_big(d, y: int, usage: dict | None, now: datetime) -> int:
     week = usage.get("seven_day") or {}
     y = _claude_block(d, y, "Tuần này", week, now, timedelta(days=7), big=True)
     y += 4
-    # hàng nhỏ 2 cột: Phiên 5 giờ | Fable
-    gap = 44
-    col_w = (W - 2 * MARGIN - gap) / 2
+    # hàng nhỏ: Phiên 5 giờ | Fable (| ElevenLabs nếu có số liệu)
     fable = _find_fable(usage)
-    _claude_mini(d, MARGIN, y, col_w, "Phiên 5 giờ", usage.get("five_hour") or {}, now)
-    _claude_mini(d, MARGIN + col_w + gap, y, col_w, "Fable", fable, now,
-                 empty="chưa có số liệu Fable")
+    cols = [("Phiên 5 giờ", usage.get("five_hour") or {}, ""), ("Fable", fable, "chưa có số liệu Fable")]
+    if ELEVEN_USAGE:
+        cols.append(("ElevenLabs", ELEVEN_USAGE, ""))
+    gap = 44 if len(cols) == 2 else 30
+    col_w = (W - 2 * MARGIN - gap * (len(cols) - 1)) / len(cols)
+    for i, (name, v, empty) in enumerate(cols):
+        _claude_mini(d, MARGIN + i * (col_w + gap), y, col_w, name, v, now, empty=empty, compact=len(cols) > 2)
     return y + 140
 
 
@@ -435,12 +461,12 @@ def _claude_block(d, y, name, v, now, span, big=False):
     return ty + 34
 
 
-def _claude_mini(d, x0, y, w, name, v, now, empty=""):
-    """Khối nhỏ trong 1 cột: tên + % · thanh mỏng · đặt lại."""
+def _claude_mini(d, x0, y, w, name, v, now, empty="", compact=False):
+    """Khối nhỏ trong 1 cột: tên + % · thanh mỏng · đặt lại. compact = 3 cột nên chữ nhỏ hơn."""
     v = v or {}
     pct = v.get("utilization")
-    d.text((x0, y), name, font=font("SemiBold", 30), fill=DARK)
-    fp = font("Bold", 44)
+    d.text((x0, y + (4 if compact else 0)), name, font=font("SemiBold", 26 if compact else 30), fill=DARK)
+    fp = font("Bold", 40 if compact else 44)
     pct_txt = "--" if pct is None else f"{round(pct)}%"
     d.text((x0 + w - d.textlength(pct_txt, font=fp), y - 8), pct_txt, font=fp, fill=BLACK)
     by, bh = y + 50, 22
@@ -450,11 +476,14 @@ def _claude_mini(d, x0, y, w, name, v, now, empty=""):
         d.rounded_rectangle([x0, by, x0 + fw, by + bh], radius=bh // 2, fill=BLACK)
     left, reset_at = _remaining(v.get("resets_at"), now)
     if reset_at:
-        when = f"{reset_at:%H:%M}" if reset_at.date() == now.date() else f"{THU_NGAN[reset_at.weekday()]} {reset_at:%H:%M}"
-        cap = f"đặt lại {when} · {left}"
+        if reset_at - now > timedelta(days=7):      # hạn mức theo tháng (ElevenLabs): ghi ngày
+            cap = f"đặt lại {reset_at:%d/%m}"
+        else:
+            when = f"{reset_at:%H:%M}" if reset_at.date() == now.date() else f"{THU_NGAN[reset_at.weekday()]} {reset_at:%H:%M}"
+            cap = f"đặt lại {when}" if compact else f"đặt lại {when} · {left}"
     else:
         cap = empty if pct is None else ""
-    fc = font("Regular", 22)
+    fc = font("Regular", 21 if compact else 22)
     d.text((x0, by + bh + 10), fit(d, cap, fc, w), font=fc, fill=MID)
 
 
@@ -813,7 +842,7 @@ def main():
     ap.add_argument("--now", help="giả lập thời điểm, vd 2026-11-03T10:30")
     args = ap.parse_args()
 
-    global LAYOUT
+    global LAYOUT, CLAUDE_USAGE, ELEVEN_USAGE
     if args.layout:
         LAYOUT = args.layout.lower().replace("dashboard", "")
     now = datetime.fromisoformat(args.now).replace(tzinfo=TZ) if args.now else datetime.now(TZ)
@@ -822,14 +851,15 @@ def main():
         sample = json.loads(Path(args.sample).read_text(encoding="utf-8"))
         w = sample.get("weather")
         weather = Weather(**w) if w else None
-        global CLAUDE_USAGE
         CLAUDE_USAGE = sample.get("claude")
+        ELEVEN_USAGE = sample.get("elevenlabs")
     else:
         if os.environ.get("DATA_URL"):
             events, tasks = fetch_appscript(os.environ["DATA_URL"], now.date())
         else:
             events, tasks = fetch_google(now.date())
         weather = fetch_weather()
+        ELEVEN_USAGE = fetch_elevenlabs()
     img = render(events, tasks, now, weather)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
