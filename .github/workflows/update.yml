@@ -50,6 +50,7 @@ jobs:
           DASH_SKIP_CALENDARS: ${{ vars.DASH_SKIP_CALENDARS }}
           DASH_LAYOUT: ${{ vars.DASH_LAYOUT || 'dashboardtrabo2' }}
           DASH_FABLE_KEY: ${{ vars.DASH_FABLE_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABTRABO }}
           SECRET_PATH: ${{ secrets.SECRET_PATH }}
         run: |
           python render.py --out "_site/${SECRET_PATH:-img}/dashboard.png"
