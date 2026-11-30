@@ -438,27 +438,51 @@ def _claude_block(d, y, name, v, now, span, big=False):
         d.text((rx, y + 124), f"đặt lại {when}", font=fi, fill=DARK, anchor="lm")
         d.text((rx, y + 158), left, font=fi, fill=DARK, anchor="lm")
     y += 182
-    # thanh dày toàn chiều ngang
+    # thanh tuần chia 7 ô = 7 ngày tính từ lúc đặt lại.
+    # Xám nhạt = thời gian đã trôi, đen = % đã dùng (mỗi ô ≈ 14%) → đen vượt xám là đang dùng nhanh hơn thời gian.
     bx0, bx1 = MARGIN, W - MARGIN
     bar_w = bx1 - bx0
-    bh = 50
-    d.rounded_rectangle([bx0, y, bx1, y + bh], radius=bh // 2, outline=BLACK, width=5)
-    for q in (0.25, 0.5, 0.75):
-        x = bx0 + bar_w * q
-        d.line([(x, y + 13), (x, y + bh - 13)], fill=LIGHT, width=3)
-    if pct:
-        fw = max(bh, bar_w * min(pct, 100) / 100)
-        d.rounded_rectangle([bx0, y, bx0 + fw, y + bh], radius=bh // 2, fill=BLACK)
-    ty = y + bh + 6
-    if elapsed is not None:   # ▲ thời gian đã trôi: phần đen nằm trái ▲ = đang dùng chậm hơn thời gian
-        mx = bx0 + bar_w * elapsed
-        d.polygon([(mx, ty), (mx - 13, ty + 18), (mx + 13, ty + 18)], fill=BLACK)
-        cap = f"đã trôi {round(elapsed * 100)}% thời gian"
-        fc = font("Regular", 22)
-        cw = d.textlength(cap, font=fc)
-        cx = mx + 20 if mx + 20 + cw <= bx1 else mx - 20 - cw
-        d.text((cx, ty - 1), cap, font=fc, fill=MID)
-    return ty + 34
+    bh, gap, n = 50, 10, 7
+    cw = (bar_w - gap * (n - 1)) / n
+    used_cells = (min(pct, 100) / 100 * n) if pct else 0
+    time_cells = elapsed * n if elapsed is not None else 0
+    start = reset_at - span if reset_at else None
+    today_i = min(int(time_cells), n - 1) if elapsed is not None else -1
+    fl = font("Regular", 22)
+    fb = font("Bold", 22)
+    for i in range(n):
+        x0 = bx0 + i * (cw + gap)
+        x1 = x0 + cw
+        tf = min(max(time_cells - i, 0), 1)
+        if tf > 0:
+            d.rounded_rectangle([x0, y, x0 + max(cw * tf, 12), y + bh], radius=10, fill=PALE)
+        uf = min(max(used_cells - i, 0), 1)
+        if uf > 0:
+            d.rounded_rectangle([x0, y, x0 + max(cw * uf, 12), y + bh], radius=10, fill=BLACK)
+        d.rounded_rectangle([x0, y, x1, y + bh], radius=10, outline=BLACK, width=5 if i == today_i else 3)
+        if start is not None:
+            lab = THU_NGAN[(start + timedelta(days=i)).weekday()]
+            f, col = (fb, BLACK) if i == today_i else (fl, MID)
+            if i == today_i:
+                lab = "▲ " + lab
+            d.text(((x0 + x1) / 2, y + bh + 8), lab, font=f, fill=col, anchor="mt")
+    ty = y + bh + 40
+    if pct is not None and reset_at:
+        rem = max(0.0, 100 - pct)
+        days_left = (reset_at - now).total_seconds() / 86400
+        fc = font("Medium", 25)
+        if pct >= 100:
+            cap = "Đã dùng hết hạn mức tuần"
+        elif days_left >= 1:
+            cap = f"Còn {rem:.0f}% · {left.replace('còn ', '')} → ~{rem / days_left:.0f}%/ngày"
+        else:
+            cap = f"Còn {rem:.0f}% cho {left.replace('còn ', '')} cuối"
+        d.text((bx0, ty), cap, font=fc, fill=BLACK)
+        leg = "xám = thời gian đã trôi"
+        fs2 = font("Regular", 20)
+        if d.textlength(cap, font=fc) + d.textlength(leg, font=fs2) + 30 < bar_w:
+            d.text((bx1 - d.textlength(leg, font=fs2), ty + 4), leg, font=fs2, fill=MID)
+    return ty + 40
 
 
 def _claude_mini(d, x0, y, w, name, v, now, empty="", compact=False):
