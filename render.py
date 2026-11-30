@@ -438,34 +438,33 @@ def _claude_block(d, y, name, v, now, span, big=False):
         d.text((rx, y + 124), f"đặt lại {when}", font=fi, fill=DARK, anchor="lm")
         d.text((rx, y + 158), left, font=fi, fill=DARK, anchor="lm")
     y += 182
-    # thanh tuần chia 7 ô = 7 ngày tính từ lúc đặt lại.
-    # Xám nhạt = thời gian đã trôi, đen = % đã dùng (mỗi ô ≈ 14%) → đen vượt xám là đang dùng nhanh hơn thời gian.
+    # thanh tuần: 1 thanh dài, 6 vạch mờ chia 7 ngày tính từ lúc đặt lại (mỗi ngày ≈ 14%).
+    # Xám nhạt = thời gian đã trôi, đen = % đã dùng → đen vượt xám là đang dùng nhanh hơn thời gian.
     bx0, bx1 = MARGIN, W - MARGIN
     bar_w = bx1 - bx0
-    bh, gap, n = 50, 10, 7
-    cw = (bar_w - gap * (n - 1)) / n
-    used_cells = (min(pct, 100) / 100 * n) if pct else 0
-    time_cells = elapsed * n if elapsed is not None else 0
+    bh, n = 50, 7
+    r = bh // 2
     start = reset_at - span if reset_at else None
-    today_i = min(int(time_cells), n - 1) if elapsed is not None else -1
+    today_i = min(int(elapsed * n), n - 1) if elapsed is not None else -1
+    if elapsed:
+        d.rounded_rectangle([bx0, y, bx0 + max(bh, bar_w * elapsed), y + bh], radius=r, fill=PALE)
+    if pct:
+        d.rounded_rectangle([bx0, y, bx0 + max(bh, bar_w * min(pct, 100) / 100), y + bh], radius=r, fill=BLACK)
+    for k in range(1, n):          # vạch mờ ranh giới ngày (trên nền đen thì vẽ màu sáng)
+        x = bx0 + bar_w * k / n
+        on_black = pct and x < bx0 + bar_w * min(pct, 100) / 100
+        d.line([(x, y + 9), (x, y + bh - 9)], fill=MID if on_black else LIGHT, width=3)
+    d.rounded_rectangle([bx0, y, bx1, y + bh], radius=r, outline=BLACK, width=5)
     fl = font("Regular", 22)
     fb = font("Bold", 22)
-    for i in range(n):
-        x0 = bx0 + i * (cw + gap)
-        x1 = x0 + cw
-        tf = min(max(time_cells - i, 0), 1)
-        if tf > 0:
-            d.rounded_rectangle([x0, y, x0 + max(cw * tf, 12), y + bh], radius=10, fill=PALE)
-        uf = min(max(used_cells - i, 0), 1)
-        if uf > 0:
-            d.rounded_rectangle([x0, y, x0 + max(cw * uf, 12), y + bh], radius=10, fill=BLACK)
-        d.rounded_rectangle([x0, y, x1, y + bh], radius=10, outline=BLACK, width=5 if i == today_i else 3)
-        if start is not None:
+    if start is not None:
+        for i in range(n):
+            cx = bx0 + bar_w * (i + 0.5) / n
             lab = THU_NGAN[(start + timedelta(days=i)).weekday()]
-            f, col = (fb, BLACK) if i == today_i else (fl, MID)
             if i == today_i:
-                lab = "▲ " + lab
-            d.text(((x0 + x1) / 2, y + bh + 8), lab, font=f, fill=col, anchor="mt")
+                d.text((cx, y + bh + 8), "▲ " + lab, font=fb, fill=BLACK, anchor="mt")
+            else:
+                d.text((cx, y + bh + 8), lab, font=fl, fill=MID, anchor="mt")
     ty = y + bh + 40
     if pct is not None and reset_at:
         rem = max(0.0, 100 - pct)
