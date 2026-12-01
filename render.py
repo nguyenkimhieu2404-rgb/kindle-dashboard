@@ -251,6 +251,7 @@ def fetch_appscript(url: str, today: date) -> tuple[list[Event], list[Task]]:
 # ---------------------------------------------------------------- tiền về (Shopee aff + Facebook)
 MONEY: dict | None = None   # {date: (shopee_vnd, facebook_usd)} từ file pixoo_*.csv trong Drive PIXOO_DATA
 USD_VND = float(os.environ.get("DASH_USD_VND", "25200"))
+MONEY_H = 244   # chiều cao khối 3 cột Dòng tiền ONLINE (chưa tính tiêu đề + biểu đồ)
 
 
 def parse_money(m: dict | None) -> dict | None:
@@ -297,29 +298,42 @@ def draw_money(d, y: int, bottom: int) -> int:
     rows = MONEY
     both = [k for k, (s, f) in rows.items() if s is not None and f is not None]
     end = max(both) if both else max(rows)   # Shopee trễ 1–2 ngày → tính tới ngày cả hai đều có số
-    y = section_title(d, y, "Tiền về", f"Shopee aff + Facebook · tới {end.day}/{end.month}")
+    y = section_title(d, y, "Dòng tiền ONLINE", f"tới {end.day}/{end.month}")
 
-    # ---- 3 cột: ngày cuối / 7 ngày / 28 ngày, so với kỳ liền trước
+    # ---- 3 cột: ngày cuối / 7 ngày / 28 ngày. Mỗi cột: tổng to, % so kỳ trước,
+    #      thanh tỷ trọng (đen = Shopee, xám = Facebook) và 2 dòng Shopee / Facebook rõ ràng
     cols = [(f"Ngày {end.day}/{end.month}", 1), ("7 ngày", 7), ("28 ngày", 28)]
-    cw = (W - 2 * MARGIN) / 3
-    fl, fv, fc, fs = font("Medium", 22), font("Bold", 48), font("SemiBold", 20), font("Regular", 19)
+    gap = 26
+    cw = (W - 2 * MARGIN - 2 * gap) / 3
+    fl, fv, fc = font("Medium", 24), font("Bold", 62), font("SemiBold", 21)
+    fn, fa = font("Regular", 23), font("Bold", 26)
     first = min(rows)
     for i, (lab, n) in enumerate(cols):
-        x = MARGIN + i * cw + (14 if i else 0)
+        x = MARGIN + i * (cw + gap)
+        x1 = x + cw
         sh, fb = _money_sum(rows, end - timedelta(days=n - 1), end)
         tot = sh + fb
         if i:
-            d.line([(MARGIN + i * cw, y + 4), (MARGIN + i * cw, y + 130)], fill=PALE, width=2)
+            d.line([(x - gap / 2, y + 4), (x - gap / 2, y + MONEY_H - 30)], fill=PALE, width=2)
         d.text((x, y), lab, font=fl, fill=MID)
-        d.text((x, y + 26), fmt_vnd(tot), font=fv, fill=BLACK)
+        d.text((x, y + 28), fmt_vnd(tot), font=fv, fill=BLACK)
         p0 = end - timedelta(days=2 * n - 1)
         if p0 >= first:   # chỉ so khi có đủ số của kỳ trước
             prev = sum(_money_sum(rows, p0, end - timedelta(days=n)))
             if prev > 0:
                 ch = (tot - prev) / prev * 100
-                d.text((x, y + 84), f"{'▲' if ch >= 0 else '▼'} {abs(ch):.0f}% so kỳ trước", font=fc, fill=DARK)
-        d.text((x, y + 110), f"S {fmt_vnd(sh)} · F {fmt_vnd(fb)}", font=fs, fill=MID)
-    y += 150
+                d.text((x, y + 104), f"{'▲' if ch >= 0 else '▼'} {abs(ch):.0f}% so kỳ trước", font=fc, fill=DARK)
+        by = y + 140   # thanh tỷ trọng Shopee / Facebook
+        d.rounded_rectangle([x, by, x1, by + 16], radius=8, fill=LIGHT)
+        if tot > 0 and sh > 0:
+            d.rounded_rectangle([x, by, x + max(16, cw * sh / tot), by + 16], radius=8, fill=BLACK)
+        for k, (name, v, col) in enumerate((("Shopee", sh, BLACK), ("Facebook", fb, LIGHT))):
+            ry = by + 32 + k * 36
+            d.rounded_rectangle([x, ry + 5, x + 16, ry + 21], radius=3, fill=col,
+                                outline=BLACK if col == LIGHT else None, width=1)
+            d.text((x + 26, ry + 13), name, font=fn, fill=DARK, anchor="lm")
+            d.text((x1, ry + 13), fmt_vnd(v), font=fa, fill=BLACK, anchor="rm")
+    y += MONEY_H
 
     # ---- cột 14 ngày: đen = Shopee, xám = Facebook
     ch_h = bottom - y - 70
@@ -808,7 +822,7 @@ def due_tag(t: Task, today: date):
 def render(events: list[Event], tasks: list[Task], now: datetime, weather: Weather | None = None) -> Image.Image:
     from lunar import solar_to_lunar, year_name
 
-    today, tomorrow = now.date(), now.date() + timedelta(days=1)
+    today = now.date()
     img = Image.new("L", (PW, PH), WHITE)
     d = ScaledDraw(img)
     f_sub = font("Regular", 28)
@@ -850,43 +864,54 @@ def render(events: list[Event], tasks: list[Task], now: datetime, weather: Weath
             y += 28
 
     ev_today = sorted([e for e in events if event_day(e) == today], key=lambda e: (not e.all_day, e.start or now))
-    ev_tom = sorted([e for e in events if event_day(e) == tomorrow], key=lambda e: (not e.all_day, e.start or now))
     timed = [e for e in ev_today if not e.all_day]
     nxt = next((e for e in timed if e.end > now), None)
 
-    # ============ THẺ "TIẾP THEO" (nền đen, nổi bật trên e-ink)
-    if nxt:
-        live = nxt.start <= now
-        has_loc = bool(nxt.location)
-        ch = 150 if has_loc else 118
-        d.rounded_rectangle([MARGIN, y, W - MARGIN, y + ch], radius=18, fill=BLACK)
-        label = ("ĐANG DIỄN RA" if live else "TIẾP THEO") + f" · {hm(nxt.start)}–{hm(nxt.end)}"
-        d.text((MARGIN + 32, y + 18), label, font=font("SemiBold", 26), fill=PALE)
-        d.text((MARGIN + 32, y + 52), fit(d, nxt.title, font("Bold", 44), W - 2 * MARGIN - 64),
-               font=font("Bold", 44), fill=WHITE)
-        if has_loc:
-            d.text((MARGIN + 32, y + 106), fit(d, "@ " + nxt.location, f_sub, W - 2 * MARGIN - 64), font=f_sub, fill=PALE)
-        y += ch + 34
-
-    # ---- tính trước khối dưới cùng (lịch hôm nay + ngày mai); phần giữa dành cho Tiền về
+    # ---- khối dưới cùng chỉ còn lịch hôm nay (từ V11 bỏ Ngày mai); phần giữa dành cho Dòng tiền
     footer_y = H - 64
 
-    def _bottom_h(cm, tm):
+    def _bottom_h(cm):
         cr = min(len(ev_today), cm) or 1
-        tr = min(len(ev_tom), tm) or 1
-        return (62 + 46 * cr + (36 if len(ev_today) > cm else 0) + 26) + ((62 + 44 * tr) if tm else 0) + 16
+        return 62 + 46 * cr + (36 if len(ev_today) > cm else 0) + 26 + 16
 
-    # bớt dòng lịch dần (ngày mai trước) cho tới khi đủ chỗ: ưu tiên số tiền + biểu đồ,
-    # nếu vẫn thiếu thì bỏ biểu đồ, bớt tiếp lịch, cuối cùng ẩn mục Ngày mai
-    steps = [(8, t) for t in (4, 3, 2, 1)] + [(c, 1) for c in range(7, 2, -1)] + [(3, 0), (2, 0), (1, 0)]
-    need_full, need_min = (62 + 150 + 120, 62 + 150) if MONEY else (0, 0)
-    cal_max, tom_max = next((st for st in steps[:9] if footer_y - _bottom_h(*st) - y >= need_full),
-                            next((st for st in steps if footer_y - _bottom_h(*st) - y >= need_min), steps[-1]))
-    bottom_y = footer_y - _bottom_h(cal_max, tom_max)
+    # ============ THẺ "TIẾP THEO" (nền đen, nổi bật trên e-ink)
+    # đủ chỗ thì thẻ to; chật thì thẻ 1 dòng; chật nữa thì bỏ thẻ (lịch hôm nay vẫn in đậm sự kiện tiếp theo)
+    space = footer_y - y - ((62 + MONEY_H + _bottom_h(2)) if MONEY else 0)
+    if nxt:
+        live = nxt.start <= now
+        label = ("ĐANG DIỄN RA" if live else "TIẾP THEO") + f" · {hm(nxt.start)}–{hm(nxt.end)}"
+        has_loc = bool(nxt.location)
+        ch = 150 if has_loc else 118
+        if space >= ch + 34:
+            d.rounded_rectangle([MARGIN, y, W - MARGIN, y + ch], radius=18, fill=BLACK)
+            d.text((MARGIN + 32, y + 18), label, font=font("SemiBold", 26), fill=PALE)
+            d.text((MARGIN + 32, y + 52), fit(d, nxt.title, font("Bold", 44), W - 2 * MARGIN - 64),
+                   font=font("Bold", 44), fill=WHITE)
+            if has_loc:
+                d.text((MARGIN + 32, y + 106), fit(d, "@ " + nxt.location, f_sub, W - 2 * MARGIN - 64), font=f_sub, fill=PALE)
+            y += ch + 34
+        elif space >= 70 + 26:
+            d.rounded_rectangle([MARGIN, y, W - MARGIN, y + 70], radius=16, fill=BLACK)
+            fl_ = font("SemiBold", 22)
+            lab = ("ĐANG DIỄN RA " if live else "") + hm(nxt.start)
+            d.text((MARGIN + 26, y + 35), lab, font=fl_, fill=PALE, anchor="lm")
+            tx = MARGIN + 26 + d.textlength(lab, font=fl_) + 20
+            d.text((tx, y + 35), fit(d, nxt.title, font("Bold", 36), W - MARGIN - 26 - tx),
+                   font=font("Bold", 36), fill=WHITE, anchor="lm")
+            y += 70 + 26
 
-    # ============ TIỀN VỀ (Shopee aff + Facebook) — thay cho Việc cần làm từ 01/12/2026
+    # bớt dòng lịch dần cho tới khi đủ chỗ: ưu tiên số tiền + biểu đồ (lịch còn ≥ 3 dòng),
+    # nếu vẫn thiếu thì bỏ biểu đồ và bớt tiếp lịch
+    need_full, need_min = (62 + MONEY_H + 120, 62 + MONEY_H) if MONEY else (0, 0)
+    room = lambda c: footer_y - _bottom_h(c) - y
+    cal_max = next((c for c in range(8, 2, -1) if room(c) >= need_full),
+                   next((c for c in range(8, 0, -1) if room(c) >= need_min), 1))
+    bottom_y = footer_y - _bottom_h(cal_max)
+
+    # ============ DÒNG TIỀN ONLINE (Shopee aff + Facebook) — thay cho Việc cần làm từ 01/12/2026
     if MONEY:
-        draw_money(d, y, bottom_y - 20)
+        bottom_y = min(bottom_y, draw_money(d, y, bottom_y - 20) + 22)   # lịch đi liền sau khối tiền
+        cal_max = max([c for c in range(1, 9) if bottom_y + _bottom_h(c) <= footer_y] or [cal_max])  # dùng hết chỗ còn lại
     else:
         bottom_y = y   # không có số liệu thì lịch lên ngay dưới
 
@@ -918,17 +943,6 @@ def render(events: list[Event], tasks: list[Task], now: datetime, weather: Weath
         d.text((MARGIN, y), f"+ {len(ev_today) - len(shown)} sự kiện khác", font=f_sub, fill=MID)
         y += 36
     y += 26
-
-    # ============ NGÀY MAI (ẩn khi thiếu chỗ)
-    if tom_max:
-        y = section_title(d, y, "Ngày mai · " + THU[tomorrow.weekday()],
-                          f"{len(ev_tom)} sự kiện" if len(ev_tom) > tom_max else "")
-        if not ev_tom:
-            d.text((MARGIN, y), "Chưa có lịch.", font=f_ev, fill=MID)
-        for e in ev_tom[:tom_max]:
-            d.text((MARGIN, y), "Cả ngày" if e.all_day else hm(e.start), font=font("Medium", 28), fill=DARK)
-            d.text((MARGIN + time_w, y - 2), fit(d, e.title, f_ev, W - 2 * MARGIN - time_w), font=f_ev, fill=DARK)
-            y += 44
 
     # ============ FOOTER
     d.line([(MARGIN, footer_y), (W - MARGIN, footer_y)], fill=LIGHT, width=2)
