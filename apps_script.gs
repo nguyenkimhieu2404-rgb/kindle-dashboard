@@ -1,5 +1,5 @@
 /**
- * Google Apps Script: trả về lịch (hôm nay + ngày mai) và việc chưa xong trong Google Tasks dạng JSON.
+ * Google Apps Script: trả về lịch (hôm nay + ngày mai), việc chưa xong trong Google Tasks và tiền về (Drive PIXOO_DATA) dạng JSON.
  * Chạy dưới tài khoản Google của bạn (vuminhtra@gmail.com) — không cần Google Cloud Console.
  *
  * Cài đặt (xem README, mục 1):
@@ -83,7 +83,26 @@ function collect_() {
   });
 
   const claudeRaw = PropertiesService.getScriptProperties().getProperty('claude_usage');
-  return { generated: new Date().toISOString(), events: events, tasks: tasks, claude: claudeRaw ? JSON.parse(claudeRaw) : null };
+  return { generated: new Date().toISOString(), events: events, tasks: tasks, claude: claudeRaw ? JSON.parse(claudeRaw) : null, money: money_() };
+}
+
+/** Tiền về (Shopee aff + Facebook): file pixoo_*.csv mới nhất trong thư mục Drive PIXOO_DATA
+ *  (task "Dòng tiền online" trên Mac mini ghi 2 lần/ngày). Cột: ngay,shopee_vnd,facebook_usd. */
+const MONEY_FOLDER = '1BL24r1gryF_y1WlVkGld2L1cNedKPgk8';
+function money_() {
+  try {
+    const it = DriveApp.getFolderById(MONEY_FOLDER).getFiles();
+    let best = null;
+    while (it.hasNext()) {
+      const f = it.next();
+      if (!/^pixoo_.*\.csv$/.test(f.getName())) continue;
+      if (!best || f.getLastUpdated() > best.getLastUpdated()) best = f;
+    }
+    if (!best) return null;
+    return { file: best.getName(), updated: best.getLastUpdated().toISOString(), csv: best.getBlob().getDataAsString().slice(0, 20000) };
+  } catch (err) {
+    return { error: String(err) };
+  }
 }
 
 /** Bấm Run hàm này trong trình soạn thảo để kiểm tra (xem kết quả ở Execution log). */
