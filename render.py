@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vẽ dashboard lịch + tiền về cho Kindle Paperwhite 11th gen (1236x1648, xám).
+"""Vẽ dashboard mức dùng Claude + dòng tiền + dù lượn + AQI cho Kindle Paperwhite 11th gen (1236x1648, xám).
 
 Dữ liệu thật (dùng trong GitHub Actions):
     GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN  (biến môi trường)
@@ -750,6 +750,167 @@ def aqi_label(v):
     return "Nguy hại"
 
 
+# ---------------------------------------------------------------- bay dù lượn Hòn Én (ngày mai) + AQI 2 thành phố
+FLY_LAT, FLY_LON, FLY_ELEV = 12.3138, 109.1508, 520   # điểm cất cánh Hòn Én (Nha Trang Open 2023), ~520 m
+FLY_DIR = float(os.environ.get("DASH_FLY_DIR", "90"))   # cất cánh hướng ra biển → gió tốt thổi từ hướng Đông
+FLY_TOL = float(os.environ.get("DASH_FLY_TOL", "60"))   # lệch quá ±60° coi như gió ngang/gió sau
+FLY: dict | None = None    # {"date": "YYYY-MM-DD", "hours": [{"h", "wind", "dir", "gust", "rain", "mm", "code"}]}
+AQI2: list | None = None   # [["Hà Nội", 152], ["Nha Trang", 45]]
+AQI_CITIES = [("Hà Nội", 21.0285, 105.8542), ("Nha Trang", LAT, LON)]
+HUONG = ["B", "ĐB", "Đ", "ĐN", "N", "TN", "T", "TB"]
+AQI_H = 64
+
+
+def fetch_fly(day: date) -> dict | None:
+    """Dự báo theo giờ (6h–17h) ngày mai tại Hòn Én từ Open-Meteo: gió 10 m, gió giật, mưa."""
+    import requests
+    try:
+        r = requests.get("https://api.open-meteo.com/v1/forecast", params={
+            "latitude": FLY_LAT, "longitude": FLY_LON, "elevation": FLY_ELEV, "timezone": str(TZ),
+            "start_date": day.isoformat(), "end_date": day.isoformat(),
+            "hourly": "wind_speed_10m,wind_direction_10m,wind_gusts_10m,precipitation_probability,precipitation,weather_code",
+        }, timeout=20).json()
+        h = r["hourly"]
+        hours = []
+        for i, t in enumerate(h["time"]):
+            hh = int(t[11:13])
+            if 6 <= hh <= 17:
+                hours.append({"h": hh, "wind": h["wind_speed_10m"][i] or 0, "dir": h["wind_direction_10m"][i] or 0,
+                              "gust": h["wind_gusts_10m"][i] or 0, "rain": h["precipitation_probability"][i] or 0,
+                              "mm": h["precipitation"][i] or 0, "code": h["weather_code"][i] or 0})
+        print("Dù lượn Hòn Én:", " ".join(f"{x['h']}h:{x['wind']:.0f}/{x['gust']:.0f}km/h@{x['dir']:.0f}°" for x in hours))
+        return {"date": day.isoformat(), "hours": hours} if hours else None
+    except Exception as e:
+        print("Dù lượn lỗi:", e)
+        return None
+
+
+def fetch_aqi2() -> list:
+    import requests
+    out = []
+    for name, la, lo in AQI_CITIES:
+        try:
+            a = requests.get("https://air-quality-api.open-meteo.com/v1/air-quality", params={
+                "latitude": la, "longitude": lo, "current": "us_aqi"}, timeout=20).json()
+            out.append([name, round(a["current"]["us_aqi"])])
+        except Exception as e:
+            print(f"AQI {name} lỗi:", e)
+            out.append([name, None])
+    print("AQI:", out)
+    return out
+
+
+def fly_status(x: dict) -> int:
+    """2 = bay được, 1 = cân nhắc, 0 = không bay. Ngưỡng ước lượng cho bay đôi, chỉ để tham khảo."""
+    w, g, rain = x["wind"], x["gust"], x.get("rain") or 0
+    if x.get("code", 0) >= 95 or (x.get("mm") or 0) >= 0.5 or rain >= 60 or w > 25 or g > 32:
+        return 0
+    off = abs((x["dir"] - FLY_DIR + 180) % 360 - 180)
+    if off > FLY_TOL and w > 8:   # gió từ phía núi/ngang mạnh → không cất cánh được
+        return 0
+    s = 2
+    if rain >= 30 or w > 18 or g > 24 or w < 4 or off > FLY_TOL:
+        s = 1
+    return s
+
+
+def _arrow(d, cx, cy, deg_from, size, fill):
+    """Mũi tên chỉ hướng gió thổi TỚI (gió từ deg_from)."""
+    import math
+    b = math.radians((deg_from + 180) % 360)
+    vx, vy = math.sin(b), -math.cos(b)
+    px, py = -vy, vx
+    tip = (cx + vx * size / 2, cy + vy * size / 2)
+    tail = (cx - vx * size / 2, cy - vy * size / 2)
+    base = (tip[0] - vx * size * 0.45, tip[1] - vy * size * 0.45)
+    d.line([tail, base], fill=fill, width=4)
+    d.polygon([tip, (base[0] + px * size * 0.28, base[1] + py * size * 0.28),
+               (base[0] - px * size * 0.28, base[1] - py * size * 0.28)], fill=fill)
+
+
+def draw_fly(d, y: int, bottom: int) -> int:
+    day = date.fromisoformat(FLY["date"])
+    hrs = FLY["hours"]
+    st = [fly_status(x) for x in hrs]
+    y = section_title(d, y, "Dù lượn Hòn Én · ngày mai", f"{THU_NGAN[day.weekday()]} {day.day}/{day.month}")
+
+    # ---- kết luận: cửa sổ "bay được" dài nhất
+    best, i = (0, 0, 0), 0
+    while i < len(st):
+        if st[i] == 2:
+            j = i
+            while j + 1 < len(st) and st[j + 1] == 2:
+                j += 1
+            if j - i + 1 > best[0]:
+                best = (j - i + 1, i, j)
+            i = j + 1
+        else:
+            i += 1
+    if best[0] >= 2:
+        verdict, a, b = "BAY ĐƯỢC", best[1], best[2]
+    elif any(s >= 1 for s in st):
+        ok = [k for k, s in enumerate(st) if s >= 1]
+        verdict, a, b = "CÂN NHẮC", ok[0], ok[-1]
+    else:
+        verdict, a, b = "KHÔNG BAY", 0, len(hrs) - 1
+    fb = font("Bold", 34)
+    bw = d.textlength(verdict, font=fb) + 40
+    d.rounded_rectangle([MARGIN, y, MARGIN + bw, y + 52], radius=26,
+                        fill=BLACK if verdict == "BAY ĐƯỢC" else WHITE, outline=BLACK, width=4)
+    d.text((MARGIN + bw / 2, y + 26), verdict, font=fb, fill=WHITE if verdict == "BAY ĐƯỢC" else BLACK, anchor="mm")
+    seg = hrs[a:b + 1]
+    winds = [x["wind"] for x in seg]
+    dirs = [x["dir"] for x in seg]
+    main_dir = HUONG[round(sorted(dirs)[len(dirs) // 2] / 45) % 8]
+    l1 = (f"{hrs[a]['h']}h–{hrs[b]['h'] + 1}h" if verdict != "KHÔNG BAY" else "Cả ngày không hợp")
+    l2 = (f"gió {main_dir} {min(winds):.0f}–{max(winds):.0f} km/h · giật {max(x['gust'] for x in seg):.0f}"
+          f" · mưa {max(x['rain'] for x in seg):.0f}%")
+    x0 = MARGIN + bw + 24
+    d.text((x0, y + 2), l1, font=font("Bold", 28), fill=BLACK)
+    d.text((x0, y + 34), fit(d, l2, font("Regular", 22), W - MARGIN - x0), font=font("Regular", 22), fill=DARK)
+    y += 64
+
+    # ---- dải theo giờ: giờ / ô có mũi tên hướng gió + tốc độ (đen = bay được, xám = cân nhắc, trắng = không)
+    n = len(hrs)
+    slot = (W - 2 * MARGIN) / n
+    cw = slot - 6
+    fh, fs = font("Regular", 19), font("Bold", 22)
+    for k, (x, s) in enumerate(zip(hrs, st)):
+        cx = MARGIN + k * slot + slot / 2
+        d.text((cx, y), f"{x['h']}h", font=fh, fill=MID, anchor="mt")
+        c0, c1 = cx - cw / 2, cx + cw / 2
+        fill, txt = (BLACK, WHITE) if s == 2 else ((LIGHT, BLACK) if s == 1 else (WHITE, MID))
+        d.rounded_rectangle([c0, y + 26, c1, y + 74], radius=8, fill=fill, outline=BLACK if s == 0 else None, width=2)
+        _arrow(d, cx, y + 39, x["dir"], 18, txt)
+        d.text((cx, y + 62), f"{x['wind']:.0f}", font=fs, fill=txt, anchor="mm")
+    y += 82
+    if bottom - y >= 26:
+        d.text((MARGIN, y), "đen = bay được · xám = cân nhắc · trắng = không · số = gió km/h · chỉ để tham khảo",
+               font=font("Regular", 18), fill=MID)
+        y += 26
+    return y
+
+
+def draw_aqi2(d, y: int) -> int:
+    """2 ô AQI cạnh nhau (cao 64): tên thành phố, số AQI, mức Tốt / Trung bình / Kém…; trên 100 thì ô nền đen."""
+    n = len(AQI2)
+    gap = 26
+    cw = (W - 2 * MARGIN - gap * (n - 1)) / n
+    for i, (name, v) in enumerate(AQI2):
+        x0 = MARGIN + i * (cw + gap)
+        x1 = x0 + cw
+        bad = v is not None and v > 100
+        fg = WHITE if bad else BLACK
+        d.rounded_rectangle([x0, y, x1, y + AQI_H], radius=14, fill=BLACK if bad else WHITE, outline=BLACK, width=3)
+        d.text((x0 + 18, y + AQI_H / 2), f"AQI {name}", font=font("Medium", 24), fill=PALE if bad else DARK, anchor="lm")
+        lab = aqi_label(v) if v is not None else ""
+        fl, fn = font("SemiBold", 24), font("Bold", 40)
+        lw = d.textlength(lab, font=fl)
+        d.text((x1 - 18, y + AQI_H / 2), lab, font=fl, fill=fg, anchor="rm")
+        d.text((x1 - 18 - lw - 14, y + AQI_H / 2), "–" if v is None else str(v), font=fn, fill=fg, anchor="rm")
+    return y + AQI_H
+
+
 def draw_icon(d, kind, cx, cy, s):
     """Icon thời tiết đơn giản, nét đen, hợp e-ink. s = bán kính cơ sở."""
     import math
@@ -863,86 +1024,19 @@ def render(events: list[Event], tasks: list[Task], now: datetime, weather: Weath
             d.line([(MARGIN, y), (W - MARGIN, y)], fill=PALE, width=2)
             y += 28
 
-    ev_today = sorted([e for e in events if event_day(e) == today], key=lambda e: (not e.all_day, e.start or now))
-    timed = [e for e in ev_today if not e.all_day]
-    nxt = next((e for e in timed if e.end > now), None)
-
-    # ---- khối dưới cùng chỉ còn lịch hôm nay (từ V11 bỏ Ngày mai); phần giữa dành cho Dòng tiền
-    footer_y = H - 64
-
-    def _bottom_h(cm):
-        cr = min(len(ev_today), cm) or 1
-        return 62 + 46 * cr + (36 if len(ev_today) > cm else 0) + 26 + 16
-
-    # ============ THẺ "TIẾP THEO" (nền đen, nổi bật trên e-ink)
-    # đủ chỗ thì thẻ to; chật thì thẻ 1 dòng; chật nữa thì bỏ thẻ (lịch hôm nay vẫn in đậm sự kiện tiếp theo)
-    space = footer_y - y - ((62 + MONEY_H + _bottom_h(2)) if MONEY else 0)
-    if nxt:
-        live = nxt.start <= now
-        label = ("ĐANG DIỄN RA" if live else "TIẾP THEO") + f" · {hm(nxt.start)}–{hm(nxt.end)}"
-        has_loc = bool(nxt.location)
-        ch = 150 if has_loc else 118
-        if space >= ch + 34:
-            d.rounded_rectangle([MARGIN, y, W - MARGIN, y + ch], radius=18, fill=BLACK)
-            d.text((MARGIN + 32, y + 18), label, font=font("SemiBold", 26), fill=PALE)
-            d.text((MARGIN + 32, y + 52), fit(d, nxt.title, font("Bold", 44), W - 2 * MARGIN - 64),
-                   font=font("Bold", 44), fill=WHITE)
-            if has_loc:
-                d.text((MARGIN + 32, y + 106), fit(d, "@ " + nxt.location, f_sub, W - 2 * MARGIN - 64), font=f_sub, fill=PALE)
-            y += ch + 34
-        elif space >= 70 + 26:
-            d.rounded_rectangle([MARGIN, y, W - MARGIN, y + 70], radius=16, fill=BLACK)
-            fl_ = font("SemiBold", 22)
-            lab = ("ĐANG DIỄN RA " if live else "") + hm(nxt.start)
-            d.text((MARGIN + 26, y + 35), lab, font=fl_, fill=PALE, anchor="lm")
-            tx = MARGIN + 26 + d.textlength(lab, font=fl_) + 20
-            d.text((tx, y + 35), fit(d, nxt.title, font("Bold", 36), W - MARGIN - 26 - tx),
-                   font=font("Bold", 36), fill=WHITE, anchor="lm")
-            y += 70 + 26
-
-    # bớt dòng lịch dần cho tới khi đủ chỗ: ưu tiên số tiền + biểu đồ (lịch còn ≥ 3 dòng),
-    # nếu vẫn thiếu thì bỏ biểu đồ và bớt tiếp lịch
-    need_full, need_min = (62 + MONEY_H + 120, 62 + MONEY_H) if MONEY else (0, 0)
-    room = lambda c: footer_y - _bottom_h(c) - y
-    cal_max = next((c for c in range(8, 2, -1) if room(c) >= need_full),
-                   next((c for c in range(8, 0, -1) if room(c) >= need_min), 1))
-    bottom_y = footer_y - _bottom_h(cal_max)
-
-    # ============ DÒNG TIỀN ONLINE (Shopee aff + Facebook) — thay cho Việc cần làm từ 01/12/2026
+    # ---- V12: bỏ lịch hôm nay; dưới mục Claude là Dòng tiền → Dù lượn Hòn Én ngày mai → AQI Hà Nội / Nha Trang
+    footer_y = H - 56
+    aqi_h = AQI_H + 14 if AQI2 else 0
+    fly_h = 62 + 64 + 82 if FLY else 0
     if MONEY:
-        bottom_y = min(bottom_y, draw_money(d, y, bottom_y - 20) + 22)   # lịch đi liền sau khối tiền
-        cal_max = max([c for c in range(1, 9) if bottom_y + _bottom_h(c) <= footer_y] or [cal_max])  # dùng hết chỗ còn lại
-    else:
-        bottom_y = y   # không có số liệu thì lịch lên ngay dưới
-
-    # ============ LỊCH HÔM NAY (gọn, ghim phía dưới)
-    y = bottom_y
-    y = section_title(d, y, "Lịch hôm nay", f"{len(ev_today)} sự kiện" if ev_today else "")
-    time_w = 250
-    f_ev, f_evb = font("Regular", 32), font("SemiBold", 32)
-    if not ev_today:
-        d.text((MARGIN, y), "Không có sự kiện nào.", font=f_ev, fill=MID)
-        y += 46
-    shown = list(ev_today)
-    while len(shown) > cal_max:   # thiếu chỗ: bỏ sự kiện đã qua trước, rồi tới cuối danh sách
-        past_i = next((k for k, x in enumerate(shown) if not x.all_day and x.end <= now), None)
-        shown.pop(past_i if past_i is not None else -1)
-    for i, e in enumerate(shown):
-        past = (not e.all_day) and e.end <= now
-        is_next = e is nxt
-        col = LIGHT if past else BLACK
-        tf = f_evb if is_next else f_ev
-        when = "Cả ngày" if e.all_day else f"{hm(e.start)}–{hm(e.end)}"
-        d.text((MARGIN, y), when, font=font("Medium", 28), fill=LIGHT if past else DARK)
-        d.text((MARGIN + time_w, y - 2), fit(d, e.title, tf, W - 2 * MARGIN - time_w), font=tf, fill=col)
-        if past:  # gạch ngang sự kiện đã qua
-            tw = min(d.textlength(fit(d, e.title, tf, W - 2 * MARGIN - time_w), font=tf), W - 2 * MARGIN - time_w)
-            d.line([(MARGIN + time_w, y + 20), (MARGIN + time_w + tw, y + 20)], fill=LIGHT, width=2)
-        y += 46
-    if len(ev_today) > len(shown):
-        d.text((MARGIN, y), f"+ {len(ev_today) - len(shown)} sự kiện khác", font=f_sub, fill=MID)
-        y += 36
-    y += 26
+        y = draw_money(d, y, footer_y - fly_h - aqi_h - 30) + 8
+    if FLY:
+        y = draw_fly(d, y, footer_y - aqi_h - 6) + 8
+    elif not MONEY:
+        d.text((MARGIN, y), "Chưa có dự báo dù lượn.", font=f_sub, fill=MID)
+        y += 50
+    if AQI2:
+        draw_aqi2(d, max(y, footer_y - aqi_h))
 
     # ============ FOOTER
     d.line([(MARGIN, footer_y), (W - MARGIN, footer_y)], fill=LIGHT, width=2)
@@ -958,7 +1052,7 @@ def main():
     ap.add_argument("--now", help="giả lập thời điểm, vd 2026-11-03T10:30")
     args = ap.parse_args()
 
-    global LAYOUT, CLAUDE_USAGE, ELEVEN_USAGE, MONEY
+    global LAYOUT, CLAUDE_USAGE, ELEVEN_USAGE, MONEY, FLY, AQI2
     if args.layout:
         LAYOUT = args.layout.lower().replace("dashboard", "")
     now = datetime.fromisoformat(args.now).replace(tzinfo=TZ) if args.now else datetime.now(TZ)
@@ -970,6 +1064,7 @@ def main():
         CLAUDE_USAGE = sample.get("claude")
         ELEVEN_USAGE = sample.get("elevenlabs")
         MONEY = parse_money(sample.get("money"))
+        FLY, AQI2 = sample.get("fly"), sample.get("aqi2")
     else:
         if os.environ.get("DATA_URL"):
             events, tasks = fetch_appscript(os.environ["DATA_URL"], now.date())
@@ -977,6 +1072,8 @@ def main():
             events, tasks = fetch_google(now.date())
         weather = fetch_weather()
         ELEVEN_USAGE = fetch_elevenlabs()
+        FLY = fetch_fly(now.date() + timedelta(days=1))
+        AQI2 = fetch_aqi2()
     img = render(events, tasks, now, weather)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
