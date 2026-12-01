@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vẽ dashboard lịch + todo cho Kindle Paperwhite 11th gen (1236x1648, xám).
+"""Vẽ dashboard lịch + tiền về cho Kindle Paperwhite 11th gen (1236x1648, xám).
 
 Dữ liệu thật (dùng trong GitHub Actions):
     GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN  (biến môi trường)
@@ -239,12 +239,123 @@ def fetch_appscript(url: str, today: date) -> tuple[list[Event], list[Task]]:
     data = r.json()
     if "error" in data:
         raise SystemExit(f"Apps Script báo lỗi: {data['error']} (kiểm tra token trong DATA_URL)")
-    global CLAUDE_USAGE
+    global CLAUDE_USAGE, MONEY
     CLAUDE_USAGE = data.get("claude")
+    MONEY = parse_money(data.get("money"))
     if CLAUDE_USAGE:
         fb = _find_fable(CLAUDE_USAGE)
         print("Fable:", f"{fb.get('utilization')}%" if fb else "không thấy trong số liệu")
     return parse_payload(data, today)
+
+
+# ---------------------------------------------------------------- tiền về (Shopee aff + Facebook)
+MONEY: dict | None = None   # {date: (shopee_vnd, facebook_usd)} từ file pixoo_*.csv trong Drive PIXOO_DATA
+USD_VND = float(os.environ.get("DASH_USD_VND", "25200"))
+
+
+def parse_money(m: dict | None) -> dict | None:
+    """Đọc CSV ngay,shopee_vnd,facebook_usd (Apps Script lấy file mới nhất trong thư mục PIXOO_DATA)."""
+    if not m or not m.get("csv"):
+        print("Tiền về:", (m or {}).get("error") or "không có số liệu")
+        return None
+    rows = {}
+    for ln in m["csv"].splitlines()[1:]:
+        p = [x.strip() for x in ln.split(",")]
+        if len(p) < 3:
+            continue
+        try:
+            rows[date.fromisoformat(p[0])] = (float(p[1]) if p[1] else None, float(p[2]) if p[2] else None)
+        except ValueError:
+            continue
+    if not rows:
+        return None
+    print(f"Tiền về: {m.get('file')} ({len(rows)} ngày, tới {max(rows)})")
+    return rows
+
+
+def fmt_vnd(v: float) -> str:
+    """Dưới 1 triệu hiện K (370K), từ 1 triệu hiện tr (1,25tr)."""
+    if v < 1e6:
+        return f"{round(v / 1000):,}K".replace(",", ".")
+    t = v / 1e6
+    s = f"{t:.2f}" if t < 10 else f"{t:.1f}" if t < 100 else f"{t:.0f}"
+    return s.rstrip("0").rstrip(".").replace(".", ",") + "tr"
+
+
+def _money_sum(rows, d0: date, d1: date) -> tuple[float, float]:
+    sh = fb = 0.0
+    d = d0
+    while d <= d1:
+        s, f = rows.get(d, (None, None))
+        sh += s or 0
+        fb += (f or 0) * USD_VND
+        d += timedelta(days=1)
+    return sh, fb
+
+
+def draw_money(d, y: int, bottom: int) -> int:
+    rows = MONEY
+    both = [k for k, (s, f) in rows.items() if s is not None and f is not None]
+    end = max(both) if both else max(rows)   # Shopee trễ 1–2 ngày → tính tới ngày cả hai đều có số
+    y = section_title(d, y, "Tiền về", f"Shopee aff + Facebook · tới {end.day}/{end.month}")
+
+    # ---- 3 cột: ngày cuối / 7 ngày / 28 ngày, so với kỳ liền trước
+    cols = [(f"Ngày {end.day}/{end.month}", 1), ("7 ngày", 7), ("28 ngày", 28)]
+    cw = (W - 2 * MARGIN) / 3
+    fl, fv, fc, fs = font("Medium", 22), font("Bold", 48), font("SemiBold", 20), font("Regular", 19)
+    first = min(rows)
+    for i, (lab, n) in enumerate(cols):
+        x = MARGIN + i * cw + (14 if i else 0)
+        sh, fb = _money_sum(rows, end - timedelta(days=n - 1), end)
+        tot = sh + fb
+        if i:
+            d.line([(MARGIN + i * cw, y + 4), (MARGIN + i * cw, y + 130)], fill=PALE, width=2)
+        d.text((x, y), lab, font=fl, fill=MID)
+        d.text((x, y + 26), fmt_vnd(tot), font=fv, fill=BLACK)
+        p0 = end - timedelta(days=2 * n - 1)
+        if p0 >= first:   # chỉ so khi có đủ số của kỳ trước
+            prev = sum(_money_sum(rows, p0, end - timedelta(days=n)))
+            if prev > 0:
+                ch = (tot - prev) / prev * 100
+                d.text((x, y + 84), f"{'▲' if ch >= 0 else '▼'} {abs(ch):.0f}% so kỳ trước", font=fc, fill=DARK)
+        d.text((x, y + 110), f"S {fmt_vnd(sh)} · F {fmt_vnd(fb)}", font=fs, fill=MID)
+    y += 150
+
+    # ---- cột 14 ngày: đen = Shopee, xám = Facebook
+    ch_h = bottom - y - 70
+    if ch_h < 45:
+        return y
+    n = 14
+    days = [end - timedelta(days=n - 1 - k) for k in range(n)]
+    vals = [(rows.get(k, (None, None))[0] or 0, (rows.get(k, (None, None))[1] or 0) * USD_VND) for k in days]
+    vmax = max((a + b for a, b in vals), default=0) or 1
+    ch_h = min(ch_h, 320)
+    base = y + 26 + ch_h
+    leg = font("Regular", 21)
+    d.text((MARGIN, y), "14 ngày", font=font("Medium", 22), fill=MID)
+    lx = W - MARGIN
+    for txt, col in (("Facebook", LIGHT), ("Shopee", BLACK)):
+        lx -= d.textlength(txt, font=leg)
+        d.text((lx, y), txt, font=leg, fill=DARK)
+        lx -= 26
+        d.rounded_rectangle([lx, y + 5, lx + 18, y + 23], radius=4, fill=col)
+        lx -= 22
+    slot = (W - 2 * MARGIN) / n
+    bw = slot * 0.64
+    top_i = max(range(n), key=lambda k: vals[k][0] + vals[k][1])
+    fd = font("Regular", 19)
+    for k, (dd, (sh, fb)) in enumerate(zip(days, vals)):
+        x0 = MARGIN + k * slot + (slot - bw) / 2
+        hs, hf = ch_h * sh / vmax, ch_h * fb / vmax
+        if hs + hf > 0:
+            d.rounded_rectangle([x0, base - hs - hf, x0 + bw, base], radius=3, fill=LIGHT)
+            if hs > 0:
+                d.rounded_rectangle([x0, base - hs, x0 + bw, base], radius=3, fill=BLACK)
+        if k == top_i and sh + fb > 0:
+            d.text((x0 + bw / 2, base - hs - hf - 6), fmt_vnd(sh + fb), font=font("SemiBold", 20), fill=BLACK, anchor="mb")
+        d.text((x0 + bw / 2, base + 8), str(dd.day), font=fd, fill=BLACK if k == n - 1 else MID, anchor="mt")
+    d.line([(MARGIN, base), (W - MARGIN, base)], fill=MID, width=2)
+    return base + 40
 
 
 # ---------------------------------------------------------------- mức dùng Claude
@@ -757,60 +868,27 @@ def render(events: list[Event], tasks: list[Task], now: datetime, weather: Weath
             d.text((MARGIN + 32, y + 106), fit(d, "@ " + nxt.location, f_sub, W - 2 * MARGIN - 64), font=f_sub, fill=PALE)
         y += ch + 34
 
-    # ---- tính trước khối dưới cùng (lịch hôm nay + ngày mai) để todo lấp phần giữa
+    # ---- tính trước khối dưới cùng (lịch hôm nay + ngày mai); phần giữa dành cho Tiền về
     footer_y = H - 64
-    min_todo = 62 + 3 * 72 if tasks else 140   # luôn chừa chỗ cho ít nhất ~3 việc
-    cal_max, tom_max = 6, 3
 
     def _bottom_h(cm, tm):
         cr = min(len(ev_today), cm) or 1
         tr = min(len(ev_tom), tm) or 1
-        return (62 + 46 * cr + (36 if len(ev_today) > cm else 0) + 26) + (62 + 44 * tr) + 16
+        return (62 + 46 * cr + (36 if len(ev_today) > cm else 0) + 26) + ((62 + 44 * tr) if tm else 0) + 16
 
-    # thiếu chỗ cho todo → bớt dòng lịch (ngày mai trước, rồi hôm nay)
-    while footer_y - _bottom_h(cal_max, tom_max) - y < min_todo and (tom_max > 1 or cal_max > 1):
-        if tom_max > 1:
-            tom_max -= 1
-        else:
-            cal_max -= 1
+    # bớt dòng lịch dần (ngày mai trước) cho tới khi đủ chỗ: ưu tiên số tiền + biểu đồ,
+    # nếu vẫn thiếu thì bỏ biểu đồ, bớt tiếp lịch, cuối cùng ẩn mục Ngày mai
+    steps = [(8, t) for t in (4, 3, 2, 1)] + [(c, 1) for c in range(7, 2, -1)] + [(3, 0), (2, 0), (1, 0)]
+    need_full, need_min = (62 + 150 + 120, 62 + 150) if MONEY else (0, 0)
+    cal_max, tom_max = next((st for st in steps[:9] if footer_y - _bottom_h(*st) - y >= need_full),
+                            next((st for st in steps if footer_y - _bottom_h(*st) - y >= need_min), steps[-1]))
     bottom_y = footer_y - _bottom_h(cal_max, tom_max)
 
-    # ============ VIỆC CẦN LÀM (khu vực chính)
-    tasks_open = sorted(tasks, key=lambda t: (t.due is None, t.due or date.max, t.title.lower()))
-    overdue = sum(1 for t in tasks_open if t.due and t.due < today)
-    due_today = sum(1 for t in tasks_open if t.due == today)
-    right = f"{len(tasks_open)} việc" + (f" · {overdue} quá hạn" if overdue else "") + \
-        (f" · {due_today} hôm nay" if due_today else "")
-    y = section_title(d, y, "Việc cần làm", right if tasks_open else "")
-    f_task, box = font("Medium", 32), 36   # mỗi việc đúng 1 dòng, dài thì cắt "…"
-    if not tasks_open:
-        d.text((MARGIN, y + 6), "Không còn việc nào. Tuyệt vời!", font=font("Regular", 36), fill=MID)
-        y += 70
-    for i, t in enumerate(tasks_open):
-        tag = due_tag(t, today)
-        f_tag = font("SemiBold", 22)
-        tag_w = int(d.textlength(tag, font=f_tag)) + 28 if tag else 0
-        text_w = W - 2 * MARGIN - box - 24 - (tag_w + 20 if tag else 0)
-        line = fit(d, t.title, f_task, text_w)
-        limit = bottom_y - (16 if i == len(tasks_open) - 1 else 44)  # chừa chỗ cho "+ N việc nữa"
-        row_h = 66
-        if y + row_h > limit:
-            d.text((MARGIN, y + 4), f"+ {len(tasks_open) - i} việc nữa", font=f_sub, fill=MID)
-            y += 44
-            break
-        d.rounded_rectangle([MARGIN, y + 4, MARGIN + box, y + 4 + box], radius=8, outline=BLACK, width=4)
-        d.text((MARGIN + box + 24, y + 22), line, font=f_task, fill=BLACK, anchor="lm")
-        if tag:
-            x1, x0 = W - MARGIN, W - MARGIN - tag_w
-            if tag in ("Quá hạn", "Hôm nay"):
-                d.rounded_rectangle([x0, y + 4, x1, y + 40], radius=18, fill=BLACK)
-                d.text(((x0 + x1) / 2, y + 22), tag, font=f_tag, fill=WHITE, anchor="mm")
-            else:
-                d.rounded_rectangle([x0, y + 4, x1, y + 40], radius=18, outline=MID, width=2)
-                d.text(((x0 + x1) / 2, y + 22), tag, font=f_tag, fill=DARK, anchor="mm")
-        y += row_h
-        d.line([(MARGIN + box + 28, y - 8), (W - MARGIN, y - 8)], fill=PALE, width=2)
-        y += 6
+    # ============ TIỀN VỀ (Shopee aff + Facebook) — thay cho Việc cần làm từ 01/12/2026
+    if MONEY:
+        draw_money(d, y, bottom_y - 20)
+    else:
+        bottom_y = y   # không có số liệu thì lịch lên ngay dưới
 
     # ============ LỊCH HÔM NAY (gọn, ghim phía dưới)
     y = bottom_y
@@ -841,15 +919,16 @@ def render(events: list[Event], tasks: list[Task], now: datetime, weather: Weath
         y += 36
     y += 26
 
-    # ============ NGÀY MAI
-    y = section_title(d, y, "Ngày mai · " + THU[tomorrow.weekday()],
-                      f"{len(ev_tom)} sự kiện" if len(ev_tom) > tom_max else "")
-    if not ev_tom:
-        d.text((MARGIN, y), "Chưa có lịch.", font=f_ev, fill=MID)
-    for e in ev_tom[:tom_max]:
-        d.text((MARGIN, y), "Cả ngày" if e.all_day else hm(e.start), font=font("Medium", 28), fill=DARK)
-        d.text((MARGIN + time_w, y - 2), fit(d, e.title, f_ev, W - 2 * MARGIN - time_w), font=f_ev, fill=DARK)
-        y += 44
+    # ============ NGÀY MAI (ẩn khi thiếu chỗ)
+    if tom_max:
+        y = section_title(d, y, "Ngày mai · " + THU[tomorrow.weekday()],
+                          f"{len(ev_tom)} sự kiện" if len(ev_tom) > tom_max else "")
+        if not ev_tom:
+            d.text((MARGIN, y), "Chưa có lịch.", font=f_ev, fill=MID)
+        for e in ev_tom[:tom_max]:
+            d.text((MARGIN, y), "Cả ngày" if e.all_day else hm(e.start), font=font("Medium", 28), fill=DARK)
+            d.text((MARGIN + time_w, y - 2), fit(d, e.title, f_ev, W - 2 * MARGIN - time_w), font=f_ev, fill=DARK)
+            y += 44
 
     # ============ FOOTER
     d.line([(MARGIN, footer_y), (W - MARGIN, footer_y)], fill=LIGHT, width=2)
@@ -865,7 +944,7 @@ def main():
     ap.add_argument("--now", help="giả lập thời điểm, vd 2026-11-03T10:30")
     args = ap.parse_args()
 
-    global LAYOUT, CLAUDE_USAGE, ELEVEN_USAGE
+    global LAYOUT, CLAUDE_USAGE, ELEVEN_USAGE, MONEY
     if args.layout:
         LAYOUT = args.layout.lower().replace("dashboard", "")
     now = datetime.fromisoformat(args.now).replace(tzinfo=TZ) if args.now else datetime.now(TZ)
@@ -876,6 +955,7 @@ def main():
         weather = Weather(**w) if w else None
         CLAUDE_USAGE = sample.get("claude")
         ELEVEN_USAGE = sample.get("elevenlabs")
+        MONEY = parse_money(sample.get("money"))
     else:
         if os.environ.get("DATA_URL"):
             events, tasks = fetch_appscript(os.environ["DATA_URL"], now.date())
