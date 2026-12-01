@@ -800,18 +800,34 @@ def fetch_aqi2() -> list:
     return out
 
 
-def fly_status(x: dict) -> int:
-    """2 = bay được, 1 = cân nhắc, 0 = không bay. Ngưỡng ước lượng cho bay đôi, chỉ để tham khảo."""
+def fly_check(x: dict) -> tuple[int, list[str]]:
+    """→ (2 = bay được / 1 = cân nhắc / 0 = không bay, lý do). Ngưỡng ước lượng cho bay đôi, chỉ để tham khảo."""
     w, g, rain = x["wind"], x["gust"], x.get("rain") or 0
-    if x.get("code", 0) >= 95 or (x.get("mm") or 0) >= 0.5 or rain >= 60 or w > 25 or g > 32:
-        return 0
     off = abs((x["dir"] - FLY_DIR + 180) % 360 - 180)
-    if off > FLY_TOL and w > 8:   # gió từ phía núi/ngang mạnh → không cất cánh được
-        return 0
-    s = 2
-    if rain >= 30 or w > 18 or g > 24 or w < 4 or off > FLY_TOL:
-        s = 1
-    return s
+    bad, warn = [], []
+    if x.get("code", 0) >= 95:
+        bad.append("dông")
+    if (x.get("mm") or 0) >= 0.5 or rain >= 60:
+        bad.append("mưa")
+    elif rain >= 30:
+        warn.append("có thể mưa")
+    if w > 25:
+        bad.append("gió mạnh")
+    elif w > 18:
+        warn.append("gió khá mạnh")
+    elif w < 4:
+        warn.append("gió yếu")
+    if g > 32:
+        bad.append("giật mạnh")
+    elif g > 24:
+        warn.append("gió giật")
+    if off > FLY_TOL:
+        (bad if w > 12 else warn).append("gió lệch hướng")
+    return (0, bad) if bad else ((1, warn) if warn else (2, []))
+
+
+def fly_status(x: dict) -> int:
+    return fly_check(x)[0]
 
 
 def _arrow(d, cx, cy, deg_from, size, fill):
@@ -858,11 +874,18 @@ def draw_fly(d, y: int, bottom: int) -> int:
     d.rounded_rectangle([MARGIN, y, MARGIN + bw, y + 52], radius=26,
                         fill=BLACK if verdict == "BAY ĐƯỢC" else WHITE, outline=BLACK, width=4)
     d.text((MARGIN + bw / 2, y + 26), verdict, font=fb, fill=WHITE if verdict == "BAY ĐƯỢC" else BLACK, anchor="mm")
-    seg = hrs[a:b + 1]
+    import math
+    from collections import Counter
+    seg = hrs[a:b + 1] if verdict == "BAY ĐƯỢC" else hrs
     winds = [x["wind"] for x in seg]
-    dirs = [x["dir"] for x in seg]
-    main_dir = HUONG[round(sorted(dirs)[len(dirs) // 2] / 45) % 8]
-    l1 = (f"{hrs[a]['h']}h–{hrs[b]['h'] + 1}h" if verdict != "KHÔNG BAY" else "Cả ngày không hợp")
+    ang = math.degrees(math.atan2(sum(math.sin(math.radians(x["dir"])) for x in seg),
+                                  sum(math.cos(math.radians(x["dir"])) for x in seg))) % 360
+    main_dir = HUONG[round(ang / 45) % 8]   # hướng gió trung bình (tính theo vòng tròn)
+    if verdict == "BAY ĐƯỢC":
+        l1 = f"{hrs[a]['h']}h–{hrs[b]['h'] + 1}h"
+    else:   # nêu lý do hay gặp nhất trong ngày
+        why = Counter(r for x in hrs for r in fly_check(x)[1]).most_common(2)
+        l1 = " · ".join(r for r, _ in why) or "không hợp"
     l2 = (f"gió {main_dir} {min(winds):.0f}–{max(winds):.0f} km/h · giật {max(x['gust'] for x in seg):.0f}"
           f" · mưa {max(x['rain'] for x in seg):.0f}%")
     x0 = MARGIN + bw + 24
