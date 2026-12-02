@@ -25,6 +25,10 @@ if pgrep -f "$DIR/loop.sh" >/dev/null 2>&1; then
   exit 0
 fi
 
+# dọn file crash KPPMainAppV2_… / tmd_… còn sót trong Thư viện
+rm -rf /mnt/us/documents/KPPMainAppV2* /mnt/us/documents/tmd_* 2>/dev/null
+touch /mnt/us/DISABLE_CORE_DUMP 2>/dev/null
+
 echo "Dang bat dashboard..."
 echo "Thoat: bam nut nguon 1 lan."
 sleep 3
