@@ -16,6 +16,19 @@ log() {
 
 wifi() { lipc-set-prop com.lab126.cmd wirelessEnable "$1" 2>/dev/null; }
 
+# Xoá file crash (core dump) Kindle tự tạo trong Thư viện: KPPMainAppV2_… và tmd_…
+# (hay sinh ra khi tắt/bật lại giao diện Kindle trên máy đã jailbreak; xoá thoải mái).
+clean_crash() {
+  n=0
+  for f in /mnt/us/documents/KPPMainAppV2* /mnt/us/documents/tmd_*; do
+    [ -e "$f" ] || continue
+    rm -rf "$f" && n=$((n + 1))
+  done
+  [ $n -gt 0 ] && log "Đã xoá $n file crash"
+  # file rỗng này ở gốc ổ Kindle giúp hạn chế tạo core dump (không chắc chặn được 100%)
+  [ -e /mnt/us/DISABLE_CORE_DUMP ] || touch /mnt/us/DISABLE_CORE_DUMP 2>/dev/null
+}
+
 battery() {
   b=$(lipc-get-prop com.lab126.powerd battLevel 2>/dev/null)
   [ -n "$b" ] || b=$(lipc-get-prop com.lab126.powerd status 2>/dev/null | grep "Battery Level:" | cut -d: -f2 | tr -d '% ')
@@ -24,6 +37,7 @@ battery() {
 
 init() {
   log "=== Khởi động dashboard ==="
+  clean_crash
   # Tắt giao diện Kindle để icon trạng thái không vẽ đè lên ảnh và cho phép ngủ sâu.
   /etc/init.d/framework stop 2>/dev/null || {
     stop framework >/dev/null 2>&1 || initctl stop framework >/dev/null 2>&1
@@ -131,11 +145,14 @@ exit_dashboard() {
     start lab126_gui >/dev/null 2>&1
     start framework >/dev/null 2>&1 || initctl start framework >/dev/null 2>&1
   }
+  # file crash thường xuất hiện ngay sau khi giao diện bật lại → dọn thêm vài lượt ở chế độ nền
+  ( for t in 30 90 180 300; do sleep $t; clean_crash; done ) >/dev/null 2>&1 &
   exit 0
 }
 
 init
 while true; do
+  clean_crash
   if fetch_and_show; then
     go_to_sleep "$(sleep_secs)"
   else
