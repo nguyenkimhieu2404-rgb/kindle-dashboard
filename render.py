@@ -272,8 +272,8 @@ def wrap(d, text, f, max_w, max_lines=2):
 
 
 # ---------------------------------------------------------------- thời tiết
-LAT = float(os.environ.get("DASH_LAT", "12.2388"))   # mặc định: Nha Trang
-LON = float(os.environ.get("DASH_LON", "109.1967"))
+LAT = float(os.environ.get("DASH_LAT", "10.7769"))   # mặc định: TP.HCM
+LON = float(os.environ.get("DASH_LON", "106.7009"))
 
 WMO = {0: ("Trời quang", "sun"), 1: ("Nắng nhẹ", "sun"), 2: ("Có mây", "partly"), 3: ("Nhiều mây", "cloud"),
        45: ("Sương mù", "fog"), 48: ("Sương mù", "fog"), 51: ("Mưa phùn", "rain"), 53: ("Mưa phùn", "rain"),
